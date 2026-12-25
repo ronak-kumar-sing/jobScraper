@@ -41,6 +41,13 @@ test("passes the sandbox's challenge and returns its jobs", async () => {
   assert.equal(body.jobs[0].company, "Nimbus Systems");
 });
 
+test("stays under the sandbox's rate limit for the simulator's 3 searches", async () => {
+  for (let i = 0; i < 3; i++) {
+    const body = await search();
+    assert.equal(body.meta.sources[0].status, "ok", body.meta.sources[0].error);
+  }
+});
+
 test("reports a failure when the sandbox is down", async () => {
   sandbox.kill();
   await once(sandbox, "exit");
