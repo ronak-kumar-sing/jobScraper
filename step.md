@@ -7,9 +7,9 @@ This document breaks down every major file in the project, explaining what it do
 ## 1. The Core Scraper Backend (`scraper/src/`)
 This is the heart of the ingestion pipeline. It's an Express server that coordinates headless browsers to fetch job data.
 
-### `scraper/src/index.ts`
-*   **What it does:** The main entry point for the backend server. It sets up the Express API, serves the frontend dashboard, and routes requests (like `/api/jobs?source=linkedin`) to the correct source adapter.
-*   **Why it's important:** It's the central hub that connects the frontend UI to the scraping logic.
+### `scraper/src/app.ts` and `index.ts`
+*   **What it does:** `app.ts` sets up the Express API, serves the dashboard and runs each source (retries, circuit breaker, closing the browser). `index.ts` only starts the server.
+*   **Why it's important:** It's the central hub that connects the frontend UI to the scraping logic, and the split lets tests run the app without real browsers or sites.
 
 ### Core Architecture (`scraper/src/core/`)
 *   **`browserManager.ts`**
@@ -53,7 +53,7 @@ This is the source code for the rich, interactive UI you see in your browser. It
 *   **`frontend/vite.config.ts`**
     *   **What it does:** Configures the Vite development server to proxy requests to our backend (port 5000), allowing seamless local development.
 
-*(Note: When you run `npm run build` inside the `frontend` folder, it compiles all of this code into standard HTML/JS/CSS and places it into `scraper/public/`, where the Express server can serve it directly).*
+*(Note: When you run `npm run build` inside the `frontend` folder, it compiles all of this code into `frontend/dist/`. Run `npm run build:ui` in `scraper/` to copy it into `scraper/public/`, where the Express server serves it).*
 
 ---
 
@@ -61,8 +61,8 @@ This is the source code for the rich, interactive UI you see in your browser. It
 
 ## 4. Deployment & Infrastructure Files
 
-*   **`render.yaml` & `scraper/Dockerfile`**
-    *   **What it does:** Docker and Render infrastructure configuration with Playwright and Chromium pre-installed for 1-click cloud hosting.
+*   **`render.yaml`, `Dockerfile` & `vercel.json`**
+    *   **What it does:** Docker and Render configuration for the full app, and the Vercel configuration for the static sample-data demo.
 *   **`DEPLOYMENT.md`**
     *   **What it does:** Step-by-step guide for deploying the complete application on Render.
 
@@ -71,7 +71,7 @@ This is the source code for the rich, interactive UI you see in your browser. It
 ## 5. Documentation & Sandbox Files
 
 *   **`README.md`**
-    *   **What it does:** Project overview, architecture diagrams, API docs, and the **Defense & Ownership Guide** for your review call.
+    *   **What it does:** Project overview, setup, configuration, tests and API docs.
 *   **`DECISIONS.md`**
     *   **What it does:** A deep dive into the engineering tradeoffs made during the project.
 *   **`real-platform-notes.md`**

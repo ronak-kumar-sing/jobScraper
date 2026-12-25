@@ -1,164 +1,151 @@
-# Job Ingestion Pipeline — Part 1 Submission
+# Job ingestion pipeline
 
-## What this is
+A TypeScript service that collects job listings from several sources with
+Playwright, normalises them into one shape, and shows them on a React
+dashboard. The interesting part is what happens when a source misbehaves:
+retries, one circuit breaker per source, selector fallback when markup changes,
+and failures that are reported as failures.
 
-A **production-grade, multi-source job ingestion pipeline** with a premium interactive dashboard:
+It ships with its own sandbox job board (`mock-target/`), so you can run and
+test the whole pipeline without touching a real site.
 
-1. **`mock-target/`** — a sandbox job board with real anti-bot defenses: JS fingerprint
-   challenge, session gating, per-IP rate limiting, User-Agent sniffing, and
-   markup that intentionally drifts every 20 requests.
-2. **`scraper/`** — the ingestion pipeline + web dashboard. Three live source adapters
-   (LinkedIn, Naukri, Mock Sandbox), stealth headless browser, 5-identity rotation pool,
-   human-like request pacing, selector-fallback resilience, circuit breaker for graceful
-   degradation, and a real-time telemetry dashboard.
+![Dashboard showing six jobs from the sandbox board](docs/screenshot.png)
 
-## Architecture
+## Features
 
-```
-┌──────────────────────────────────────────────────────┐
-│           Premium Web Dashboard (:5000)              │
-│   Live Search · Source Filtering · Telemetry         │
-└────────────┬─────────────────────────────────────────┘
-             │ REST API
-┌────────────▼─────────────────────────────────────────┐
-│              Express API Server                       │
-│   /api/jobs?source=&q=&loc=   /api/telemetry         │
-└────────────┬─────────────────────────────────────────┘
-             │
-┌────────────▼─────────────────────────────────────────┐
-│           Source Adapter Registry                     │
-│  ┌──────────┐  ┌──────────┐  ┌──────────────────┐   │
-│  │ LinkedIn  │  │  Naukri   │  │  Mock Sandbox    │   │
-│  │Guest API  │  │ Stealth  │  │ Self-hosted      │   │
-│  └──────────┘  └──────────┘  └──────────────────┘   │
-└────────────┬─────────────────────────────────────────┘
-             │
-┌────────────▼─────────────────────────────────────────┐
-│          Core Infrastructure                          │
-│  IdentityPool · StealthBrowser · PacedThrottle       │
-│  CircuitBreaker · SelectorFallback · withRetry       │
-└──────────────────────────────────────────────────────┘
-```
+- **Source adapters** for a local sandbox board, LinkedIn's logged-out job
+  search and Naukri, all returning the same `JobListing` type
+- **Selector fallback:** each adapter has several layouts to try. A page that
+  matches none is reported as `structural_drift`, not as zero results
+- **Failure handling:** retries with backoff for passing faults only, a circuit
+  breaker per source, and request pacing
+- **Dashboard:** search, filter, export to JSON, live pipeline telemetry,
+  light and dark themes, works on phones
+- **Sandbox board** that imitates session checks, a JavaScript challenge, rate
+  limiting and markup that changes every 20 page loads
 
-### Sources
+## Responsible use
 
-| Source | Strategy | Selectors |
-|--------|----------|-----------|
-| **LinkedIn** | Public guest API endpoint (no auth) | `base-card`, `base-search-card`, `data-entity-urn` |
-| **Naukri** | Stealth Playwright full render | `srp-jobtuple-wrapper`, `cust-job-tuple`, `data-job-id` |
-| **Mock Sandbox** | JS challenge → verified session | `job-card` / `listing` (drifts every 20 requests) |
+LinkedIn's and Naukri's terms of service restrict automated access. The adapters
+for them are a learning exercise: read the terms before running them, and use
+the sandbox for demos and tests. The browser setup also disguises automation,
+which those sites can treat as a violation in itself. See
+[`real-platform-notes.md`](scraper/src/sources/real-platform-notes.md) for where
+the project draws its lines.
 
-## Running it locally
+## Run it locally
+
+You need Node.js 22.
 
 ```bash
-# Terminal 1 — the sandbox target (optional, only needed for mock source)
+git clone https://github.com/ronak-kumar-sing/jobScraper.git
+cd jobScraper
+
+# Terminal 1: the sandbox board, http://localhost:4000
 cd mock-target
-npm install
-npm start                # http://localhost:4000
+npm ci
+npm start
 
-# Terminal 2 — the scraper + dashboard
+# Terminal 2: the API and dashboard, http://localhost:5000
 cd scraper
-npm install
+npm ci
 npx playwright install chromium
-npm run dev              # http://localhost:5000
-
-# Open the dashboard
-open http://localhost:5000
-
-# Or use the API directly:
-curl "http://localhost:5000/api/jobs?source=linkedin&q=React&loc=India"
-curl "http://localhost:5000/api/jobs?source=naukri&q=Python&loc=Bengaluru"
-curl "http://localhost:5000/api/jobs?source=mock"
-curl "http://localhost:5000/api/jobs?source=all&q=Node.js"
-curl "http://localhost:5000/api/telemetry"
+npm run build:ui     # builds frontend/ into scraper/public
+npm run dev
 ```
 
-## API Reference
+Open <http://localhost:5000>, choose **Sandbox Target** and press
+**Scrape Now**. Or check from a terminal:
+
+```bash
+curl "http://localhost:5000/api/jobs?source=mock"
+```
+
+`meta.sources[0].status` should be `ok`, with six jobs.
+
+To work on the dashboard with hot reload, run `npm ci && npm run dev` in
+`frontend/`. It proxies `/api` to port 5000.
+
+### Docker
+
+```bash
+docker build -t job-scraper .
+docker run -p 5000:5000 job-scraper
+```
+
+The image contains the API and dashboard. The sandbox board is not included.
+
+## Configuration
+
+Everything has a default. Set these as ordinary environment variables.
+
+| Variable | Used by | Default | Example |
+|---|---|---|---|
+| `PORT` | scraper / mock-target | `5000` / `4000` | `8080` |
+| `MOCK_TARGET_URL` | scraper | `http://localhost:4000` | `https://sandbox.example.com` |
+| `RATE_LIMIT_MAX` | mock-target | `15` requests per 10 s | `30` |
+| `VITE_API_URL` | frontend build | same origin | `https://api.example.com` |
+
+## Tests
+
+```bash
+cd mock-target && npm ci && cd ..
+cd frontend && npm ci && npm run lint && npm run build && npm run build:demo && cd ..
+cd scraper && npm ci && npx playwright install chromium
+npm run typecheck && npm test
+```
+
+The tests use saved synthetic pages, a faked API and the local sandbox. They
+never contact LinkedIn or Naukri, so they do **not** prove those two adapters
+still match the live sites.
+
+## API
 
 ### `GET /api/jobs`
 
 | Param | Default | Description |
-|-------|---------|-------------|
-| `source` | `all` | `all`, `linkedin`, `naukri`, `mock` |
+|---|---|---|
+| `source` | `all` | `all` (LinkedIn and Naukri), `linkedin`, `naukri`, `mock` |
 | `q` | `Software Engineer` | Search keyword |
-| `loc` | `India` | Location filter |
-| `limit` | `20` | Max results per source |
+| `loc` | `India` | Location |
+| `limit` | `20` | Results per source, 1 to 25 |
+
+The sandbox returns its fixed list and ignores `q` and `loc`.
+
+Each entry in `meta.sources` has a `status`: `ok`, `failed`, `structural_drift`
+or `circuit_open`. One failed source does not fail the request.
 
 ### `GET /api/telemetry`
-Returns circuit breaker status, identity pool states, last scrape stats.
+
+Circuit breaker state per source, identity pool state and the last run.
 
 ### `GET /health`
-Health check endpoint.
 
-## How this maps to the four design-doc requirements
+## Sample-data demo
 
-1. **Detection surface** → `mock-target/server.js` comments +
-   `real-platform-notes.md` §1 + `browserManager.ts` stealth evasions
-2. **Ingestion strategy** → `browserManager.ts` (identity/proxy rotation,
-   session persistence, webdriver cloaking) + `rateLimiter.ts` (jittered pacing)
-   + `linkedin.ts` (guest API) + `naukri.ts` (stealth browser rendering)
-3. **Resilience** → `resilience.ts` (multi-selector fallback, retry+backoff,
-   circuit breaker, safeText/safeAttr helpers)
-4. **Where you'd stop** → `real-platform-notes.md` §4 + `DECISIONS.md`
+`npm run build:demo` in `frontend/` builds a static dashboard that shows the
+sandbox's fictional jobs and makes no API calls. `vercel.json` deploys that
+build, so the public demo cannot scrape anything.
 
-## Dashboard Features
+## Layout
 
-- **Live Job Search** — search by keyword/location across all sources
-- **Source Filtering** — filter by LinkedIn, Naukri, or Sandbox
-- **Real-time Telemetry** — circuit breaker, identity pool, scrape latency
-- **Dark/Light Theme** — persistent preference
-- **Responsive** — 390px mobile to 1440px+ desktop
-- **Easter Egg** — try the Konami Code (↑↑↓↓←→←→BA)
+```
+scraper/src/app.ts        API, ingestion loop
+scraper/src/sources/      one adapter per source
+scraper/src/core/         browser setup, pacing, retries, circuit breaker
+scraper/test/             API, parser, sandbox and browser tests
+mock-target/server.js     sandbox job board
+frontend/src/App.tsx      dashboard
+```
 
-## Deploying
+More: [architecture](SYSTEM_ARCHITECTURE.md), [decisions](DECISIONS.md),
+[deployment](DEPLOYMENT.md), [file-by-file guide](step.md).
 
-Both are plain Node/Express apps — Render or Railway free tier works for
-either. Deploy `mock-target` first, then set `MOCK_TARGET_URL` as an env
-var on the `scraper` deployment to point at it.
+## Known limitations
 
-## Honest limitations (for DECISIONS.md)
-
-- No real residential proxy pool wired in — see DECISIONS.md §2.
-- CAPTCHA handling is a stub (`CircuitBreaker` marks the identity as failed
-  and moves on) rather than a solver — intentional, see the ethics section.
-- TLS/JA3 fingerprinting isn't modeled in the sandbox; flagged as a known
-  gap rather than pretending it's covered.
-- LinkedIn guest API returns max 25 results per page and may rate-limit
-  under heavy use without proxy rotation.
-- Naukri's DOM selectors may drift — the 3-level fallback strategy provides
-  resilience but will eventually need maintenance.
-
-## Defense & Ownership Guide (For Follow-up Call)
-
-This section is designed to help you defend the technical decisions during your review call.
-
-### 1. Systems Thinking: Surviving Mid-Run Blocks
-**Question:** *Does the ingestion design survive a source detecting and blocking it mid-run?*
-
-**Answer:** Yes, absolutely. We use a **Circuit Breaker** and an **Identity Pool**.
-*   **How it works:** Imagine you have 5 different browser profiles (Identities). If LinkedIn blocks Identity #1 (returns a 429 status or a CAPTCHA), the code doesn't crash. It logs a failure for that identity, puts it in "cooldown", and tries the next request with Identity #2. 
-*   **The Circuit Breaker:** If the website blocks us 3 times in a row across *all* identities, it means our IP or general pattern is burned. The "Circuit Breaker" trips open. Instead of hammering the server and getting permanently IP-banned, the system gracefully pauses scraping for 30 seconds to cool down. 
-
-### 2. Honesty: Real Data Over Fake Polish
-**Question:** *Did you resist the fake-testimonial trap? Real screenshots/data over invented polish?*
-
-**Answer:** Yes. Everything in the dashboard is real.
-*   The "Scrape Now" button actually triggers a live HTTP/Playwright request to LinkedIn and Naukri. 
-*   The jobs you see are jobs that exist right now on those platforms. 
-*   The latency numbers (e.g., "5.4s") are real measurements of how long the headless browser took to boot and render. 
-*   If you type a garbage keyword, you get zero results. If Naukri blocks us, the dashboard circuit breaker turns red. There is zero `Lorem Ipsum` or mocked successful data.
-
-### 3. Defending Engineering Decisions
-If asked why you chose this specific stack:
-
-*   **Why Playwright instead of just `fetch()` or `axios` for Naukri?**
-    *   *Defense:* Naukri is a React Single Page Application (SPA). If you `curl` or `fetch` it, you get a blank page because the jobs are rendered by Javascript *after* the page loads. You *must* use a real browser engine to wait for the DOM to render.
-*   **Why `puppeteer-extra-plugin-stealth`?**
-    *   *Defense:* By default, headless browsers leak a variable called `navigator.webdriver = true`. Anti-bot systems look for this and block you instantly. The stealth plugin modifies the browser fingerprint to look like a normal human user (spoofing plugins, languages, and WebGL signatures).
-*   **Why have multiple selectors for the same thing? (Selector Fallback)**
-    *   *Defense:* Websites change their CSS class names to break scrapers (Markup Drift). If Naukri changes `.job-card` to `.tuple-v2` overnight, a normal scraper crashes. Our system tries `.job-card`, and if it finds 0 elements, it automatically falls back to `.tuple-v2` instead of failing.
-*   **Why the Express backend?**
-    *   *Defense:* Headless browsers are heavy. If we did this in serverless functions (like Vercel/Next.js API routes), it would take 5 seconds just to boot the browser for *every* request. A long-running Express server lets us keep the browser "warm" and reuse contexts, making it much faster.
-
-### 4. Simple Concept Sandbox (Plain Javascript)
-If you want to understand *how* the complex Typescript code works using just basic Javascript, look at `simple-concept.js` in the root folder. It strips away all the complex Playwright and Express code and uses basic arrays, loops, and `setTimeout` to demonstrate exactly how Identity Rotation, Jittered Pacing, Circuit Breaking, and Selector Fallbacks work in plain English. Run it with `node simple-concept.js`!
+- LinkedIn and Naukri adapters are unverified against the current sites. Their
+  selectors will need maintenance
+- A real search with no results can show as `structural_drift` on Naukri
+- No authentication or per-client rate limit, and every search starts a
+  browser. Do not expose the API publicly as it is
+- No proxy pool and no CAPTCHA solving, on purpose ([DECISIONS.md](DECISIONS.md))
