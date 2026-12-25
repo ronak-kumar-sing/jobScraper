@@ -73,6 +73,10 @@ export interface TelemetrySnapshot {
     failureCount: number;
     cooldownRemainingMs: number;
   };
+  circuitBreakers: Record<
+    string,
+    { isOpen: boolean; failureCount: number; cooldownRemainingMs: number }
+  >;
   identityPool: {
     total: number;
     available: number;

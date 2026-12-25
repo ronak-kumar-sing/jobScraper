@@ -1,4 +1,4 @@
-import { Page } from "playwright";
+import { Page, Response } from "playwright";
 import { SelectorStrategy } from "./types";
 
 /**
@@ -23,10 +23,38 @@ export async function resolveSelectorStrategy(
 
 export class StructuralDriftError extends Error {}
 
+/** The source answered with an HTTP error, e.g. 429 (rate limited) or 999 (LinkedIn's block code). */
+export class SourceHttpError extends Error {
+  constructor(source: string, readonly status: number) {
+    super(`${source} answered HTTP ${status}`);
+  }
+}
+
+export function assertOk(response: Response | null, source: string): void {
+  if (response && response.status() >= 400) {
+    throw new SourceHttpError(source, response.status());
+  }
+}
+
+/**
+ * Retrying only helps with passing faults. A changed page will not change back in
+ * two seconds, and a source that refused us should be left alone.
+ */
+export function isRetryable(err: unknown): boolean {
+  if (err instanceof StructuralDriftError) return false;
+  if (err instanceof SourceHttpError) return err.status >= 500 && err.status < 600;
+  return true;
+}
+
 /** Generic retry with exponential backoff + jitter. */
 export async function withRetry<T>(
   fn: () => Promise<T>,
-  opts: { retries: number; baseDelayMs: number; onRetry?: (attempt: number, err: unknown) => void }
+  opts: {
+    retries: number;
+    baseDelayMs: number;
+    shouldRetry?: (err: unknown) => boolean;
+    onRetry?: (attempt: number, err: unknown) => void;
+  }
 ): Promise<T> {
   let lastErr: unknown;
   for (let attempt = 0; attempt <= opts.retries; attempt++) {
@@ -35,6 +63,7 @@ export async function withRetry<T>(
     } catch (err) {
       lastErr = err;
       opts.onRetry?.(attempt, err);
+      if (opts.shouldRetry && !opts.shouldRetry(err)) break;
       if (attempt < opts.retries) {
         const backoff = opts.baseDelayMs * 2 ** attempt;
         const jitter = Math.random() * backoff * 0.3;
@@ -46,7 +75,7 @@ export async function withRetry<T>(
 }
 
 /**
- * Trips after N consecutive failures for a given identity/source pair and
+ * Trips after N consecutive failures (the app keeps one per source) and
  * forces a cooldown — this is the "plan B when the primary approach gets
  * shut down mid-run" behavior. Instead of hammering a source that just
  * started blocking you, the pipeline backs off and (in a real deployment)
