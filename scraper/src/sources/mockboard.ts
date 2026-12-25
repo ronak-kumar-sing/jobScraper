@@ -1,6 +1,6 @@
 import { Page } from "playwright";
-import { JobListing, SourceAdapter } from "../core/types";
-import { resolveSelectorStrategy } from "../core/resilience";
+import { JobListing, SourceAdapter, SearchQuery } from "../core/types";
+import { resolveSelectorStrategy, assertOk } from "../core/resilience";
 
 /**
  * LIVE DEMO TARGET — safe, self-hosted sandbox (mock-target/server.js).
@@ -9,7 +9,7 @@ import { resolveSelectorStrategy } from "../core/resilience";
  */
 export const mockBoardAdapter: SourceAdapter = {
   name: "mock-jobboard",
-  baseUrl: process.env.MOCK_TARGET_URL || "http://localhost:4000",
+  baseUrl: (process.env.MOCK_TARGET_URL || "http://localhost:4000").replace(/\/+$/, ""),
 
   selectorStrategies: [
     {
@@ -24,14 +24,27 @@ export const mockBoardAdapter: SourceAdapter = {
     },
   ],
 
-  async fetchJobs(page: Page): Promise<JobListing[]> {
+  async fetchJobs(page: Page, query: SearchQuery = {}): Promise<JobListing[]> {
+    // Chromium rejects a page's own fetch() when Sec-Fetch-* headers are forced
+    // on it (net::ERR_INVALID_ARGUMENT), so the challenge's /verify call never
+    // ran. The sandbox needs none of those headers. Live adapters are unchanged.
+    await page.context().setExtraHTTPHeaders({});
+
+    // Registered before navigating, so a fast redirect to /jobs is not missed
+    const listing = page.waitForResponse((r) => r.url() === `${this.baseUrl}/jobs`, {
+      timeout: 15000,
+    });
+    listing.catch(() => {}); // awaited below; this covers goto failing first
+
     // Step 1: land on "/" to pick up a session cookie and pass the JS
     // fingerprint challenge (this is why we use a real browser, not a raw
     // HTTP client — curl/requests can't execute the challenge script)
-    await page.goto(`${this.baseUrl}/`, { waitUntil: "networkidle" });
+    const landing = await page.goto(`${this.baseUrl}/`, { waitUntil: "networkidle" });
+    assertOk(landing, "Sandbox");
 
     // Step 2: the challenge script client-side redirects to /jobs once verified
-    await page.waitForURL(`${this.baseUrl}/jobs`, { timeout: 5000 });
+    assertOk(await listing, "Sandbox");
+    await page.waitForLoadState();
 
     const strategy = await resolveSelectorStrategy(page, this.selectorStrategies);
 
@@ -47,6 +60,6 @@ export const mockBoardAdapter: SourceAdapter = {
 
       jobs.push({ title, company, location, experience, sourceUrl: this.baseUrl, source: "Mock-Target", scrapedAt: new Date().toISOString() });
     }
-    return jobs;
+    return jobs.slice(0, query.limit ?? jobs.length);
   },
 };

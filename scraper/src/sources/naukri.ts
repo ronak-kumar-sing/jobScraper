@@ -1,5 +1,6 @@
 import { Page } from "playwright";
 import { JobListing, SourceAdapter, SearchQuery } from "../core/types";
+import { resolveSelectorStrategy, assertOk } from "../core/resilience";
 
 /**
  * NAUKRI.COM REAL ADAPTER
@@ -79,14 +80,16 @@ export const naukriAdapter: SourceAdapter = {
     const slug = keyword.toLowerCase().trim().replace(/[^a-z0-9]+/g, "-");
     const locSlug = location ? location.toLowerCase().trim().replace(/[^a-z0-9]+/g, "-") : "";
 
-    let searchUrl = locSlug
+    const searchUrl = locSlug
       ? `https://www.naukri.com/${slug}-jobs-in-${locSlug}?k=${encodeURIComponent(keyword)}&l=${encodeURIComponent(location)}`
       : `https://www.naukri.com/${slug}-jobs?k=${encodeURIComponent(keyword)}`;
 
     console.log(`[Naukri] Navigating to: ${searchUrl}`);
 
+    let navigationError: unknown;
+    let response = null;
     try {
-      await page.goto(searchUrl, {
+      response = await page.goto(searchUrl, {
         waitUntil: "domcontentloaded",
         timeout: 25000,
       });
@@ -95,8 +98,11 @@ export const naukriAdapter: SourceAdapter = {
       await page.evaluate(() => window.scrollBy(0, 500)).catch(() => {});
       await page.waitForTimeout(1000);
     } catch (navErr) {
+      // A slow page can still have cards; only fail below if it has none.
+      navigationError = navErr;
       console.warn(`[Naukri] Navigation warning: ${(navErr as Error).message}`);
     }
+    assertOk(response, "Naukri");
 
     // Wait for job cards to render
     try {
@@ -110,18 +116,13 @@ export const naukriAdapter: SourceAdapter = {
       );
     }
 
-    // Determine which selector strategy matches
-    let matchedStrategy = this.selectorStrategies[0];
-    for (const strat of this.selectorStrategies) {
-      const count = await page.locator(strat.cardSelector).count();
-      if (count > 0) {
-        matchedStrategy = strat;
-        console.log(
-          `[Naukri] Selector strategy "${strat.label}" matched ${count} cards`
-        );
-        break;
+    // Determine which selector strategy matches. None means the layout changed,
+    // the request was blocked, or there are no results: say so instead of "ok".
+    const matchedStrategy = await resolveSelectorStrategy(page, this.selectorStrategies).catch(
+      (driftError) => {
+        throw navigationError ?? driftError;
       }
-    }
+    );
 
     // Use page.$$eval for fast bulk extraction (runs inside browser context,
     // avoids slow per-element Playwright round-trips)
@@ -179,7 +180,7 @@ export const naukriAdapter: SourceAdapter = {
           return {
             title,
             company,
-            location: location || "India",
+            location,
             experience: experience || undefined,
             salary: salary || undefined,
             description: description || undefined,
@@ -194,18 +195,16 @@ export const naukriAdapter: SourceAdapter = {
       fields
     );
 
-    // Filter out empty cards and deduplicate
-    const valid = jobs
-      .filter((j) => j.title && j.company)
-      .slice(0, limit);
-
+    // Drop empty cards and duplicates, then apply the limit
     const seen = new Set<string>();
-    const deduped = valid.filter((j) => {
-      const key = `${j.title}|${j.company}`;
-      if (seen.has(key)) return false;
-      seen.add(key);
-      return true;
-    });
+    const deduped = jobs
+      .filter((j) => {
+        const key = `${j.title}|${j.company}`;
+        if (!j.title || !j.company || seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      })
+      .slice(0, limit);
 
     console.log(
       `[Naukri] Scraped ${deduped.length} unique jobs (${jobs.length} raw)`
