@@ -1,5 +1,6 @@
 import { Page } from "playwright";
 import { JobListing, SourceAdapter, SearchQuery } from "../core/types";
+import { resolveSelectorStrategy, assertOk, safeText, safeAttr } from "../core/resilience";
 
 /**
  * LINKEDIN PUBLIC GUEST ADAPTER
@@ -55,120 +56,64 @@ export const linkedInAdapter: SourceAdapter = {
 
     // Navigate the stealth page to the guest API URL.
     // This returns an HTML fragment, not a full page.
-    await page.goto(apiUrl, { waitUntil: "domcontentloaded", timeout: 15000 });
+    const response = await page.goto(apiUrl, { waitUntil: "domcontentloaded", timeout: 15000 });
+    assertOk(response, "LinkedIn");
 
-    // Determine which selector strategy matches the returned markup
-    let matchedStrategy = this.selectorStrategies[0];
-    for (const strat of this.selectorStrategies) {
-      const count = await page.locator(strat.cardSelector).count();
-      if (count > 0) {
-        matchedStrategy = strat;
-        console.log(
-          `[LinkedIn] Selector strategy "${strat.label}" matched ${count} cards`
-        );
-        break;
-      }
-    }
+    // An empty body is how this endpoint says "no results"
+    if ((await page.locator("body").innerHTML()).trim() === "") return [];
+
+    // Throws StructuralDriftError for a page with content but no job cards
+    const matchedStrategy = await resolveSelectorStrategy(page, this.selectorStrategies);
 
     const cards = await page.locator(matchedStrategy.cardSelector).all();
+    console.log(
+      `[LinkedIn] Selector strategy "${matchedStrategy.label}" matched ${cards.length} cards`
+    );
     const jobs: JobListing[] = [];
 
-    for (let i = 0; i < Math.min(cards.length, limit); i++) {
-      const card = cards[i];
-      try {
-        const title =
-          (
-            await card
-              .locator(matchedStrategy.fields.title)
-              .first()
-              .textContent({ timeout: 2000 })
-          )?.trim() ?? "";
-        const company =
-          (
-            await card
-              .locator(matchedStrategy.fields.company)
-              .first()
-              .textContent({ timeout: 2000 })
-          )?.trim() ?? "";
-        const location =
-          (
-            await card
-              .locator(matchedStrategy.fields.location)
-              .first()
-              .textContent({ timeout: 2000 })
-          )?.trim() ?? "";
+    // safeText/safeAttr return "" at once for a missing field, so one absent
+    // element neither drops the card nor waits for a timeout.
+    for (const card of cards) {
+      const { fields } = matchedStrategy;
+      const title = await safeText(card, fields.title);
+      const company = await safeText(card, fields.company);
+      if (!title || !company) continue;
 
-        // Extract the direct job link
-        const link =
-          (
-            await card
-              .locator("a.base-card__full-link, a")
-              .first()
-              .getAttribute("href", { timeout: 2000 })
-          )?.trim() ?? "";
+      const location = await safeText(card, fields.location);
+      const link = await safeAttr(card, "a.base-card__full-link, a", "href");
+      const postedDate = (await safeText(card, "time")) || undefined;
+      const companyLogo =
+        (await safeAttr(card, "img", "data-delayed-url")) ||
+        (await safeAttr(card, "img", "src")) ||
+        undefined;
 
-        // Extract posted date
-        const postedDate =
-          (
-            await card
-              .locator("time")
-              .first()
-              .textContent({ timeout: 2000 })
-              .catch(() => null)
-          )?.trim() ?? undefined;
+      // The entity URN is LinkedIn's job ID
+      const entityUrn = (await card.getAttribute("data-entity-urn")) ?? undefined;
+      const externalId = entityUrn?.replace("urn:li:jobPosting:", "");
 
-        // Extract entity URN as external ID
-        const entityUrn =
-          (await card.getAttribute("data-entity-urn")) ?? undefined;
-        const externalId = entityUrn
-          ? entityUrn.replace("urn:li:jobPosting:", "")
-          : undefined;
-
-        // Extract company logo
-        const companyLogo =
-          (
-            await card
-              .locator("img")
-              .first()
-              .getAttribute("data-delayed-url", { timeout: 1000 })
-              .catch(() => null)
-          ) ??
-          (
-            await card
-              .locator("img")
-              .first()
-              .getAttribute("src", { timeout: 1000 })
-              .catch(() => null)
-          ) ??
-          undefined;
-
-        if (title && company) {
-          jobs.push({
-            title,
-            company,
-            location,
-            sourceUrl: link || `https://www.linkedin.com/jobs/view/${externalId || ""}`,
-            source: "LinkedIn",
-            postedDate,
-            externalId,
-            companyLogo: companyLogo || undefined,
-            scrapedAt: new Date().toISOString(),
-          });
-        }
-      } catch {
-        // Skip cards that fail to parse — don't let one bad card kill the batch
-        continue;
-      }
+      jobs.push({
+        title,
+        company,
+        location,
+        sourceUrl: link || `https://www.linkedin.com/jobs/view/${externalId || ""}`,
+        source: "LinkedIn",
+        postedDate,
+        externalId,
+        companyLogo,
+        scrapedAt: new Date().toISOString(),
+      });
     }
 
-    // Deduplicate by externalId (LinkedIn guest API sometimes returns dupes)
+    // Deduplicate (the guest API sometimes repeats a job), then apply the limit
     const seen = new Set<string>();
-    const deduped = jobs.filter((j) => {
-      const key = j.externalId || `${j.title}|${j.company}`;
-      if (seen.has(key)) return false;
-      seen.add(key);
-      return true;
-    });
+    const deduped = jobs
+      .filter((j) => {
+        const key = j.externalId || `${j.title}|${j.company}`;
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      })
+      .slice(0, limit);
 
     console.log(
       `[LinkedIn] Scraped ${deduped.length} unique jobs (${jobs.length} raw)`

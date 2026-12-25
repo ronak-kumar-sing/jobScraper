@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: "**/package-lock.json"
+
+      - run: npm ci
+        working-directory: mock-target
+
+      - run: npm ci && npm run lint && npm run build && npm run build:demo
+        working-directory: frontend
+
+      # Tests use saved pages and the local sandbox; they never contact real job sites
+      - run: npm ci && npx playwright install --with-deps chromium && npm run typecheck && npm run build && npm test
+        working-directory: scraper
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: docker build -t job-scraper .
+      - name: Check the container serves the API and the dashboard
+        run: |
+          docker run -d --name app -p 5000:5000 job-scraper
+          curl -fsS --retry 30 --retry-delay 2 --retry-all-errors http://localhost:5000/health
+          curl -fsS http://localhost:5000/ | grep -q JobPulse

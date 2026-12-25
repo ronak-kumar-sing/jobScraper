@@ -32,6 +32,8 @@ import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
+import { useTheme } from "@/components/theme-provider";
+import { sampleJobs } from "@/demo/sampleJobs";
 
 interface JobListing {
   title: string;
@@ -75,6 +77,45 @@ interface TelemetryData {
 }
 
 const API_BASE = (import.meta.env.VITE_API_URL || "").replace(/\/$/, "");
+/** The hosted demo: sample data only, no API calls (npm run build:demo). */
+const DEMO = import.meta.env.VITE_DEMO === "true";
+
+type Source = "all" | "linkedin" | "naukri" | "mock";
+
+const SOURCE_OPTIONS: { id: Source; label: string; color: string }[] = [
+  { id: "all", label: "All Real Sources", color: "bg-primary" },
+  { id: "linkedin", label: "LinkedIn Guest API", color: "bg-[#0a66c2]" },
+  { id: "naukri", label: "Naukri Stealth Engine", color: "bg-[#4a7aff]" },
+  { id: "mock", label: "Sandbox Target (:4000)", color: "bg-amber-500" },
+];
+
+interface SourceMeta {
+  source: string;
+  status: string;
+  error?: string;
+  note?: string;
+}
+
+interface JobsResponse {
+  jobs: JobListing[];
+  meta: { sources: SourceMeta[] };
+}
+
+async function requestJobs(params: URLSearchParams): Promise<JobsResponse> {
+  if (DEMO) {
+    return { jobs: sampleJobs(), meta: { sources: [{ source: "mock", status: "ok" }] } };
+  }
+  const res = await fetch(`${API_BASE}/api/jobs?${params}`);
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data) throw new Error(data?.error ?? `API returned HTTP ${res.status}`);
+  return data;
+}
+
+/** One readable line per failed source (browser errors carry a long call log). */
+const describeProblem = (s: SourceMeta) =>
+  `${s.source}: ${(s.error ?? s.note ?? s.status).split("\n")[0]}`;
+
+const errorMessage = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
 function MermaidChart({ chart }: { chart: string }) {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -108,13 +149,19 @@ export function App() {
   // ── State ──
   const [keyword, setKeyword] = useState("Software Engineer");
   const [location, setLocation] = useState("India");
-  const [source, setSource] = useState<"all" | "linkedin" | "naukri" | "mock">("all");
+  const [source, setSource] = useState<Source>(DEMO ? "mock" : "all");
+  const [resultSource, setResultSource] = useState<Source>(source);
+  const [problems, setProblems] = useState<string[]>([]);
+  const [hasSearched, setHasSearched] = useState(false);
   const [jobs, setJobs] = useState<JobListing[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [loadingStep, setLoadingStep] = useState("");
   const [scrapeDuration, setScrapeDuration] = useState<number | null>(null);
   const [telemetry, setTelemetry] = useState<TelemetryData | null>(null);
-  const [theme, setTheme] = useState<"dark" | "light">("dark");
+  const { theme, setTheme } = useTheme();
+  const isDark =
+    theme === "dark" ||
+    (theme === "system" && window.matchMedia("(prefers-color-scheme: dark)").matches);
   const [activeTab, setActiveTab] = useState("discovery");
   const [selectedTag, setSelectedTag] = useState<string | null>(null);
   const [searchFilter, setSearchFilter] = useState("");
@@ -142,18 +189,9 @@ export function App() {
     });
   }, []);
 
-  // ── Theme toggle ──
-  useEffect(() => {
-    const root = document.documentElement;
-    if (theme === "dark") {
-      root.classList.add("dark");
-    } else {
-      root.classList.remove("dark");
-    }
-  }, [theme]);
-
   // ── Fetch Telemetry ──
   const fetchTelemetry = async () => {
+    if (DEMO) return;
     try {
       const res = await fetch(`${API_BASE}/api/telemetry`);
       if (res.ok) {
@@ -166,9 +204,12 @@ export function App() {
   };
 
   useEffect(() => {
-    fetchTelemetry();
+    const first = setTimeout(fetchTelemetry, 0);
     const interval = setInterval(fetchTelemetry, 6000);
-    return () => clearInterval(interval);
+    return () => {
+      clearTimeout(first);
+      clearInterval(interval);
+    };
   }, []);
 
   // ── Konami Code Easter Egg ──
@@ -239,6 +280,9 @@ export function App() {
   const handleScrape = async () => {
     if (isLoading) return;
     setIsLoading(true);
+    setProblems([]);
+    setSelectedTag(null);
+    setSearchFilter("");
     const startTime = Date.now();
     setLoadingStep("Rotating stealth identity & spoofing navigator...");
 
@@ -258,51 +302,51 @@ export function App() {
         limit: "25",
       });
 
-      const res = await fetch(`${API_BASE}/api/jobs?${params}`);
-      if (!res.ok) throw new Error(`Scraper returned status ${res.status}`);
-
-      const data = await res.json();
-      setJobs(data.jobs || []);
+      const data = await requestJobs(params);
+      setJobs(data.jobs);
+      setResultSource(source);
+      setProblems(data.meta.sources.filter((s) => s.status !== "ok").map(describeProblem));
       setScrapeDuration(Date.now() - startTime);
       fetchTelemetry();
-    } catch (err: any) {
+    } catch (err) {
       console.error("Scrape failed:", err);
       setJobs([]);
+      setProblems([`Search failed: ${errorMessage(err)}`]);
     } finally {
       clearTimeout(stepTimer1);
       clearTimeout(stepTimer2);
       setIsLoading(false);
       setLoadingStep("");
+      setHasSearched(true);
     }
   };
 
   // ── Test Sandbox Drift ──
   const runDriftTest = async () => {
     setIsDriftTesting(true);
-    setDriftSimLogs((prev) => [
-      `[${new Date().toLocaleTimeString()}] Firing 3 requests to sandbox target (/jobs) to simulate markup evolution...`,
-      ...prev,
-    ]);
+    const log = (line: string) =>
+      setDriftSimLogs((prev) => [`[${new Date().toLocaleTimeString()}] ${line}`, ...prev]);
+    log("Sending 3 requests to the sandbox target...");
 
+    let succeeded = 0;
     try {
       for (let i = 1; i <= 3; i++) {
-        const res = await fetch(`${API_BASE}/api/jobs?source=mock`);
-        const data = await res.json();
-        const count = data.jobs?.length || 0;
-        setDriftSimLogs((prev) => [
-          `[${new Date().toLocaleTimeString()}] Request #${i}: Status 200 OK — Parsed ${count} jobs via resilient selector fallback.`,
-          ...prev,
-        ]);
+        const data = await requestJobs(new URLSearchParams({ source: "mock" }));
+        const [result] = data.meta.sources;
+        if (result.status === "ok") {
+          succeeded++;
+          log(`Request #${i}: ok, parsed ${data.jobs.length} jobs.`);
+        } else {
+          log(`Request #${i}: ${result.status}. ${describeProblem(result)}`);
+        }
       }
-      setDriftSimLogs((prev) => [
-        `[${new Date().toLocaleTimeString()}] ✅ Circuit Breaker & Fallback verification completed successfully.`,
-        ...prev,
-      ]);
-    } catch (e: any) {
-      setDriftSimLogs((prev) => [
-        `[${new Date().toLocaleTimeString()}] ❌ Error during test: ${e.message}`,
-        ...prev,
-      ]);
+      log(
+        succeeded === 3
+          ? "✅ All 3 requests returned jobs."
+          : `❌ ${3 - succeeded} of 3 requests failed. Is the sandbox running on :4000?`
+      );
+    } catch (err) {
+      log(`❌ Error during test: ${errorMessage(err)}`);
     } finally {
       setIsDriftTesting(false);
       fetchTelemetry();
@@ -372,7 +416,7 @@ export function App() {
           </div>
 
           <div className="flex items-center gap-2 sm:gap-4">
-            <div className="hidden md:flex items-center gap-2 text-xs font-mono text-muted-foreground bg-secondary/50 px-3 py-1.5 rounded-full border border-border/40">
+            <div className={`${DEMO ? "hidden" : "hidden md:flex"} items-center gap-2 text-xs font-mono text-muted-foreground bg-secondary/50 px-3 py-1.5 rounded-full border border-border/40`}>
               <span className="relative flex h-2 w-2">
                 <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
                 <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500" />
@@ -399,11 +443,11 @@ export function App() {
             <Button
               variant="ghost"
               size="icon"
-              onClick={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
+              onClick={() => setTheme(isDark ? "light" : "dark")}
               className="rounded-full w-9 h-9"
               aria-label="Toggle theme"
             >
-              {theme === "dark" ? (
+              {isDark ? (
                 <Sun className="w-4 h-4 text-amber-400" />
               ) : (
                 <Moon className="w-4 h-4 text-slate-700" />
@@ -415,6 +459,13 @@ export function App() {
 
       {/* ── Main Content Container ── */}
       <main className="flex-1 z-10 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6 sm:py-8 space-y-8">
+        {DEMO && (
+          <p className="text-center text-xs font-mono rounded-lg border border-amber-500/40 bg-amber-500/10 p-3">
+            Demo with sample data from the bundled sandbox board. Nothing is scraped here; run the
+            project locally to use the pipeline.
+          </p>
+        )}
+
         {/* ── Hero Section ── */}
         <section className="text-center max-w-3xl mx-auto space-y-4 py-4 sm:py-8">
           <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-primary/10 border border-primary/20 text-xs font-mono text-primary animate-fade-in">
@@ -454,24 +505,28 @@ export function App() {
         {/* ── Main Navigation Tabs ── */}
         <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full space-y-6">
           <div className="flex justify-center">
-            <TabsList className="bg-secondary/60 backdrop-blur-md p-1 border border-border/50 rounded-xl h-auto">
-              <TabsTrigger value="discovery" className="rounded-lg py-2 px-4 text-xs sm:text-sm font-medium flex items-center gap-2">
+            <TabsList className="bg-secondary/60 backdrop-blur-md p-1 border border-border/50 rounded-xl w-full sm:w-fit flex-wrap group-data-horizontal/tabs:h-auto">
+              <TabsTrigger value="discovery" className="h-auto rounded-lg py-2 px-4 text-xs sm:text-sm font-medium flex items-center gap-2">
                 <Search className="w-4 h-4" />
                 <span>Discovery Console</span>
               </TabsTrigger>
-              <TabsTrigger value="telemetry" className="rounded-lg py-2 px-4 text-xs sm:text-sm font-medium flex items-center gap-2">
-                <Activity className="w-4 h-4" />
-                <span>Pipeline Telemetry</span>
-              </TabsTrigger>
-              <TabsTrigger value="detection" className="rounded-lg py-2 px-4 text-xs sm:text-sm font-medium flex items-center gap-2">
+              {!DEMO && (
+                <TabsTrigger value="telemetry" className="h-auto rounded-lg py-2 px-4 text-xs sm:text-sm font-medium flex items-center gap-2">
+                  <Activity className="w-4 h-4" />
+                  <span>Pipeline Telemetry</span>
+                </TabsTrigger>
+              )}
+              <TabsTrigger value="detection" className="h-auto rounded-lg py-2 px-4 text-xs sm:text-sm font-medium flex items-center gap-2">
                 <Shield className="w-4 h-4" />
                 <span>Detection Surface</span>
               </TabsTrigger>
-              <TabsTrigger value="drift" className="rounded-lg py-2 px-4 text-xs sm:text-sm font-medium flex items-center gap-2">
-                <RotateCw className="w-4 h-4" />
-                <span>Drift Simulator</span>
-              </TabsTrigger>
-              <TabsTrigger value="architecture" className="rounded-lg py-2 px-4 text-xs sm:text-sm font-medium flex items-center gap-2">
+              {!DEMO && (
+                <TabsTrigger value="drift" className="h-auto rounded-lg py-2 px-4 text-xs sm:text-sm font-medium flex items-center gap-2">
+                  <RotateCw className="w-4 h-4" />
+                  <span>Drift Simulator</span>
+                </TabsTrigger>
+              )}
+              <TabsTrigger value="architecture" className="h-auto rounded-lg py-2 px-4 text-xs sm:text-sm font-medium flex items-center gap-2">
                 <Layers className="w-4 h-4 text-purple-400" />
                 <span>System Architecture</span>
               </TabsTrigger>
@@ -485,10 +540,11 @@ export function App() {
               <CardContent className="p-4 sm:p-6 space-y-4">
                 <div className="grid grid-cols-1 md:grid-cols-12 gap-3 sm:gap-4 items-end">
                   <div className="md:col-span-5 space-y-1.5">
-                    <label className="text-xs font-semibold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
+                    <label htmlFor="keyword" className="text-xs font-semibold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
                       <Briefcase className="w-3.5 h-3.5 text-primary" /> Keyword / Role
                     </label>
                     <Input
+                      id="keyword"
                       value={keyword}
                       onChange={(e) => setKeyword(e.target.value)}
                       onKeyDown={(e) => e.key === "Enter" && handleScrape()}
@@ -498,10 +554,11 @@ export function App() {
                   </div>
 
                   <div className="md:col-span-4 space-y-1.5">
-                    <label className="text-xs font-semibold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
+                    <label htmlFor="location" className="text-xs font-semibold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
                       <MapPin className="w-3.5 h-3.5 text-primary" /> Target Location
                     </label>
                     <Input
+                      id="location"
                       value={location}
                       onChange={(e) => setLocation(e.target.value)}
                       onKeyDown={(e) => e.key === "Enter" && handleScrape()}
@@ -530,16 +587,12 @@ export function App() {
                 <div className="flex items-center justify-between flex-wrap gap-2 pt-2 border-t border-border/40">
                   <div className="flex items-center gap-1.5 flex-wrap">
                     <span className="text-xs text-muted-foreground font-mono mr-1">Source:</span>
-                    {[
-                      { id: "all", label: "All Real Sources", color: "bg-primary" },
-                      { id: "linkedin", label: "LinkedIn Guest API", color: "bg-[#0a66c2]" },
-                      { id: "naukri", label: "Naukri Stealth Engine", color: "bg-[#4a7aff]" },
-                      { id: "mock", label: "Sandbox Target (:4000)", color: "bg-amber-500" },
-                    ].map((s) => (
+                    {SOURCE_OPTIONS.map((s) => (
                       <button
                         key={s.id}
-                        onClick={() => setSource(s.id as any)}
-                        className={`text-xs px-3 py-1.5 rounded-full border transition-all flex items-center gap-2 cursor-pointer ${
+                        onClick={() => setSource(s.id)}
+                        disabled={DEMO && s.id !== "mock"}
+                        className={`text-xs px-3 py-1.5 rounded-full border transition-all flex items-center gap-2 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
                           source === s.id
                             ? "bg-primary/15 border-primary text-foreground font-semibold shadow-sm"
                             : "bg-secondary/40 border-border/60 text-muted-foreground hover:text-foreground"
@@ -588,13 +641,24 @@ export function App() {
               </Card>
             )}
 
+            {problems.length > 0 && (
+              <Card role="alert" className="border-destructive/40 bg-destructive/10">
+                <CardContent className="p-4 space-y-1 text-xs font-mono break-words">
+                  <p className="font-semibold text-sm text-destructive">Some sources did not return jobs</p>
+                  {problems.map((problem) => (
+                    <p key={problem}>{problem}</p>
+                  ))}
+                </CardContent>
+              </Card>
+            )}
+
             {/* Results Filter & Count Bar */}
             {jobs.length > 0 && (
               <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 bg-secondary/30 p-3.5 rounded-xl border border-border/40 font-mono text-xs text-muted-foreground">
                 <div className="flex items-center gap-2">
                   <span className="text-foreground font-bold">{filteredJobs.length}</span> of{" "}
                   <span>{jobs.length}</span> jobs fetched across{" "}
-                  <span className="text-primary font-semibold">{source.toUpperCase()}</span> in{" "}
+                  <span className="text-primary font-semibold">{resultSource.toUpperCase()}</span> in{" "}
                   <span className="text-foreground font-semibold">
                     {scrapeDuration ? `${(scrapeDuration / 1000).toFixed(2)}s` : "0s"}
                   </span>
@@ -607,6 +671,7 @@ export function App() {
                       value={searchFilter}
                       onChange={(e) => setSearchFilter(e.target.value)}
                       placeholder="Filter results..."
+                      aria-label="Filter results"
                       className="h-8 pl-8 text-xs font-sans bg-background/60"
                     />
                   </div>
@@ -755,9 +820,12 @@ export function App() {
                   <Search className="w-8 h-8 opacity-40" />
                 </div>
                 <div className="space-y-1">
-                  <h3 className="font-bold text-lg">No Job Data Fetched Yet</h3>
+                  <h3 className="font-bold text-lg">
+                    {hasSearched ? "No jobs to show" : "No Job Data Fetched Yet"}
+                  </h3>
                   <p className="text-sm text-muted-foreground max-w-md mx-auto">
-                    Click <strong>"Scrape Now"</strong> above to dispatch stealth workers against LinkedIn, Naukri, or the sandbox.
+                    Click <strong>"Scrape Now"</strong> above to{" "}
+                    {DEMO ? "load the sample jobs." : "search LinkedIn, Naukri, or the sandbox."}
                   </p>
                 </div>
                 <Button onClick={handleScrape} variant="outline" className="font-mono text-xs">
@@ -883,7 +951,7 @@ export function App() {
                   <Shield className="w-5 h-5 text-primary" /> Detection Surface Breakdown
                 </CardTitle>
                 <CardDescription className="text-xs">
-                  How our architecture circumvents modern bot-detection vectors without ToS breaches.
+                  Which bot-detection signals the pipeline addresses, and how.
                 </CardDescription>
               </CardHeader>
               <CardContent className="p-6 pt-0">

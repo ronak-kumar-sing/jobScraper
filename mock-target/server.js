@@ -35,7 +35,8 @@ const PORT = process.env.PORT || 4000;
 const sessions = new Map(); // sessionId -> { verified: bool, createdAt }
 const requestLog = new Map(); // ip -> [timestamps]
 const RATE_LIMIT_WINDOW_MS = 10_000;
-const RATE_LIMIT_MAX = 6; // >6 requests / 10s from one IP => throttled
+// One search makes 3 requests, and the dashboard's simulator runs 3 searches
+const RATE_LIMIT_MAX = Number(process.env.RATE_LIMIT_MAX) || 15; // per IP per 10s
 let requestCounter = 0; // drives markup drift
 
 const JOBS = [

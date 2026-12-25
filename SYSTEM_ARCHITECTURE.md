@@ -105,8 +105,8 @@ sequenceDiagram
 
 | Anti-Bot Defensive Vector | How Our Pipeline Defeats It | Code Reference |
 | :--- | :--- | :--- |
-| **`navigator.webdriver = true` Detection** | `puppeteer-extra-plugin-stealth` cloaks the automation flag and spoofs Chrome runtime objects. | [`browserManager.ts`](file:///Users/ronakkumarsingh/Desktop/job-scraper-challenge/scraper/src/core/browserManager.ts) |
-| **Fixed Interval Bot Timing Analysis** | `PacedThrottle` introduces non-deterministic random jitter (1.5s–4.0s) between actions. | [`rateLimiter.ts`](file:///Users/ronakkumarsingh/Desktop/job-scraper-challenge/scraper/src/core/rateLimiter.ts) |
-| **Per-User Rate Limiting & Gating** | `IdentityPool` rotates 5 unique fingerprints (User-Agents, viewports, locales, cookie jars). | [`browserManager.ts`](file:///Users/ronakkumarsingh/Desktop/job-scraper-challenge/scraper/src/core/browserManager.ts) |
-| **Markup Drift (CSS Class Renaming)** | `resolveSelectorStrategy` tries backup selectors sequentially before throwing an error. | [`resilience.ts`](file:///Users/ronakkumarsingh/Desktop/job-scraper-challenge/scraper/src/core/resilience.ts) |
-| **IP Ban Protection Mid-Run** | `CircuitBreaker` trips after 3 failures and enforces a 30s pause instead of hammering the target. | [`resilience.ts`](file:///Users/ronakkumarsingh/Desktop/job-scraper-challenge/scraper/src/core/resilience.ts) |
+| **`navigator.webdriver = true` Detection** | `puppeteer-extra-plugin-stealth` cloaks the automation flag and spoofs Chrome runtime objects. | [`browserManager.ts`](scraper/src/core/browserManager.ts) |
+| **Fixed Interval Bot Timing Analysis** | `PacedThrottle` introduces non-deterministic random jitter (1.5s–4.0s) between actions. | [`rateLimiter.ts`](scraper/src/core/rateLimiter.ts) |
+| **Per-User Rate Limiting & Gating** | `IdentityPool` rotates 5 unique fingerprints (User-Agents, viewports, locales, cookie jars). | [`browserManager.ts`](scraper/src/core/browserManager.ts) |
+| **Markup Drift (CSS Class Renaming)** | `resolveSelectorStrategy` tries backup selectors sequentially before throwing an error. | [`resilience.ts`](scraper/src/core/resilience.ts) |
+| **IP Ban Protection Mid-Run** | A `CircuitBreaker` per source trips after 3 failures and enforces a 30s pause instead of hammering the target. | [`resilience.ts`](scraper/src/core/resilience.ts) |

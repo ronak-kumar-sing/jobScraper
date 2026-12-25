@@ -51,7 +51,7 @@ COPY . .
 
 # Build frontend and copy to scraper/public
 WORKDIR /app/frontend
-RUN npm ci && npm run build && cp -r dist/* ../scraper/public/
+RUN npm ci && npm run build && mkdir -p ../scraper/public && cp -r dist/. ../scraper/public/
 
 # Build scraper TypeScript
 WORKDIR /app/scraper

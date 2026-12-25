@@ -1,8 +1,7 @@
 # Mapping this architecture to a real platform (Naukri / LinkedIn / Indeed)
 
-This is deliberately **notes, not code** — the live demo only ever runs
-against the sandbox in `mockboard.ts`. This file is what you'd expand into
-Part 1's design document sections 1-4.
+These are design notes. `linkedin.ts` and `naukri.ts` next to this file do
+contact the live sites when selected; the hosted demo does not.
 
 ## 1. Detection surface (what actually gives you away on a real platform)
 

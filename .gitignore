@@ -5,6 +5,8 @@ node_modules/
 
 # Build outputs
 dist/
+dist-demo/
+scraper/public/
 build/
 .dist/
 
@@ -12,6 +14,9 @@ build/
 .playwright/
 playwright-report/
 test-results/
+
+# Browser cookies and storage saved by the scraper
+sessions/
 
 # Environment & Secrets
 .env

@@ -31,18 +31,21 @@ This guide explains how to deploy the entire **Job Ingestion Engine & Interactiv
 
 ---
 
-## 🚀 Step-by-Step Deployment on Render
+## Hosted demo (Vercel, static)
 
-1. Push your repository to **GitHub**.
-2. Log in to [Render Dashboard](https://dashboard.render.com/).
-3. Click **New +** → **Blueprint** (or **Web Service**).
-4. Connect your GitHub repository.
-5. If using **Blueprint**, Render automatically reads `render.yaml`.
-6. If configuring manually:
-   - **Environment:** `Docker`
-   - **Docker Context Directory:** `scraper`
-   - **Dockerfile Path:** `scraper/Dockerfile`
-   - **Instance Type:** `Free`
-7. Click **Deploy Web Service**.
+`vercel.json` builds `frontend/` with `npm run build:demo`: sample data, no
+backend, nothing scraped. A connected Vercel project deploys it on each push.
 
-Once deployed, Render gives you a public URL (e.g. `https://job-scraper-backend.onrender.com`), where both the Interactive Dashboard and the REST API run seamlessly together on the same port!
+## Full app (Docker, for private use)
+
+The API has no authentication, starts a browser for every search, and can
+contact LinkedIn and Naukri. Do not expose it publicly without adding access
+control, and read those sites' terms first.
+
+1. In the [Render dashboard](https://dashboard.render.com/) choose **New +** →
+   **Blueprint** and connect the repository. Render reads `render.yaml`, which
+   builds the root `Dockerfile`.
+2. Or build the same image anywhere: `docker build -t job-scraper .`
+
+The sandbox board (`mock-target/`) is a separate service. Point the app at it
+with `MOCK_TARGET_URL`.
